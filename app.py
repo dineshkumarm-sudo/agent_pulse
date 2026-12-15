@@ -60,14 +60,48 @@ def parse_productivity(series):
 
 
 def parse_date_series(series):
-    """Parse tracker dates such as '6-Oct-2025' consistently."""
-    # Try day-first first for the productivity tracker, then retry values that
-    # failed using month-first parsing (common in Google Sheets date formats).
-    parsed = pd.to_datetime(series, errors="coerce", dayfirst=True)
-    missing = parsed.isna()
-    if missing.any():
-        fallback = pd.to_datetime(series.loc[missing], errors="coerce", dayfirst=False)
-        parsed.loc[missing] = fallback
+    """Parse tracker dates across datetime, text, and spreadsheet-serial formats."""
+    raw = series.copy()
+    parsed = pd.Series(pd.NaT, index=raw.index, dtype="datetime64[ns]")
+
+    # Preserve values that are already datetime-like.
+    direct = pd.to_datetime(raw, errors="coerce")
+    valid_direct = direct.notna()
+    parsed.loc[valid_direct] = direct.loc[valid_direct]
+
+    remaining = parsed.isna() & raw.notna()
+
+    # Google Sheets / Excel may expose dates as serial day numbers rather than
+    # formatted date strings. Restrict conversion to plausible date serials.
+    numeric = pd.to_numeric(raw.where(remaining), errors="coerce")
+    serial_mask = numeric.between(20000, 80000)
+    if serial_mask.any():
+        parsed.loc[serial_mask] = pd.to_datetime(
+            numeric.loc[serial_mask],
+            unit="D",
+            origin="1899-12-30",
+            errors="coerce",
+        )
+
+    # format="mixed" handles rows containing multiple text formats in the same
+    # column (for example 2026-12-01, 1-Dec-2026, and 12/1/2026).
+    remaining = parsed.isna() & raw.notna()
+    if remaining.any():
+        text_values = raw.loc[remaining].astype(str).str.strip()
+        day_first = pd.to_datetime(
+            text_values, format="mixed", errors="coerce", dayfirst=True
+        )
+        parsed.loc[remaining] = day_first
+
+    # Retry unresolved values month-first, without changing successfully
+    # parsed day-first values.
+    remaining = parsed.isna() & raw.notna()
+    if remaining.any():
+        text_values = raw.loc[remaining].astype(str).str.strip()
+        parsed.loc[remaining] = pd.to_datetime(
+            text_values, format="mixed", errors="coerce", dayfirst=False
+        )
+
     return parsed
 
 
