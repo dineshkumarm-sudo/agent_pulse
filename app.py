@@ -60,49 +60,60 @@ def parse_productivity(series):
 
 
 def parse_date_series(series):
-    """Parse tracker dates across datetime, text, and spreadsheet-serial formats."""
-    raw = series.copy()
-    parsed = pd.Series(pd.NaT, index=raw.index, dtype="datetime64[ns]")
+    """Parse tracker dates safely across mixed formats and spreadsheet serials.
 
-    # Preserve values that are already datetime-like.
-    direct = pd.to_datetime(raw, errors="coerce")
-    valid_direct = direct.notna()
-    parsed.loc[valid_direct] = direct.loc[valid_direct]
+    Parse values individually and build the final Series once. This avoids
+    pandas datetime-array assignment issues across differing datetime
+    resolutions (notably newer pandas versions).
+    """
+    parsed_values = []
 
-    remaining = parsed.isna() & raw.notna()
+    for value in series:
+        if pd.isna(value) or str(value).strip() == "":
+            parsed_values.append(pd.NaT)
+            continue
 
-    # Google Sheets / Excel may expose dates as serial day numbers rather than
-    # formatted date strings. Restrict conversion to plausible date serials.
-    numeric = pd.to_numeric(raw.where(remaining), errors="coerce")
-    serial_mask = numeric.between(20000, 80000)
-    if serial_mask.any():
-        parsed.loc[serial_mask] = pd.to_datetime(
-            numeric.loc[serial_mask],
-            unit="D",
-            origin="1899-12-30",
-            errors="coerce",
-        )
+        # Native Python / pandas datetime values.
+        if isinstance(value, (datetime.datetime, pd.Timestamp, datetime.date)):
+            try:
+                parsed_values.append(pd.Timestamp(value))
+            except (TypeError, ValueError, OverflowError, pd.errors.OutOfBoundsDatetime):
+                parsed_values.append(pd.NaT)
+            continue
 
-    # format="mixed" handles rows containing multiple text formats in the same
-    # column (for example 2026-12-01, 1-Dec-2026, and 12/1/2026).
-    remaining = parsed.isna() & raw.notna()
-    if remaining.any():
-        text_values = raw.loc[remaining].astype(str).str.strip()
-        day_first = pd.to_datetime(
-            text_values, format="mixed", errors="coerce", dayfirst=True
-        )
-        parsed.loc[remaining] = day_first
+        # Excel / Google Sheets serial date values.
+        try:
+            numeric_value = float(str(value).strip().replace(",", ""))
+        except (TypeError, ValueError):
+            numeric_value = None
 
-    # Retry unresolved values month-first, without changing successfully
-    # parsed day-first values.
-    remaining = parsed.isna() & raw.notna()
-    if remaining.any():
-        text_values = raw.loc[remaining].astype(str).str.strip()
-        parsed.loc[remaining] = pd.to_datetime(
-            text_values, format="mixed", errors="coerce", dayfirst=False
-        )
+        if numeric_value is not None and 20000 <= numeric_value <= 80000:
+            try:
+                parsed_values.append(
+                    pd.Timestamp("1899-12-30") + pd.to_timedelta(numeric_value, unit="D")
+                )
+                continue
+            except (TypeError, ValueError, OverflowError, pd.errors.OutOfBoundsDatetime):
+                parsed_values.append(pd.NaT)
+                continue
 
-    return parsed
+        # Mixed text formats: try day-first, then month-first. Scalar parsing
+        # prevents one unusual value from breaking the entire tracker.
+        text_value = str(value).strip()
+        parsed_value = pd.NaT
+        for day_first in (True, False):
+            try:
+                candidate = pd.to_datetime(
+                    text_value, format="mixed", errors="coerce", dayfirst=day_first
+                )
+                if not pd.isna(candidate):
+                    parsed_value = pd.Timestamp(candidate)
+                    break
+            except (TypeError, ValueError, OverflowError, pd.errors.OutOfBoundsDatetime):
+                continue
+        parsed_values.append(parsed_value)
+
+    return pd.Series(pd.to_datetime(parsed_values, errors="coerce"), index=series.index)
 
 
 def parse_pccg_delivery_dates(series, year_series=None):
