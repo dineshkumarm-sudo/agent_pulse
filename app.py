@@ -1170,25 +1170,35 @@ if selected_project != "Our Shopee":
     if sheet_error:
         st.error(f"Google Sheets error: {sheet_error}")
 
-    date_col = find_column(df_raw, ["Date", "Work Date", "Log Date"])
+    # Uno Clean must use the first, primary Date column from Daily Tracker.
+    # The source contains duplicate Date headers in its extra columns; never
+    # allow a later duplicate to shadow the actual production date.
+    if selected_project == "Uno Clean" and not df_raw.empty:
+        date_candidates = [
+            col for col in df_raw.columns
+            if normalize_column_name(col) in {"date", "workdate", "logdate"}
+        ]
+        date_col = date_candidates[0] if date_candidates else None
+    else:
+        date_col = find_column(df_raw, ["Date", "Work Date", "Log Date"])
+
     if not df_raw.empty and date_col:
         filter_dates = parse_date_series(df_raw[date_col])
         filter_base = df_raw.copy()
         filter_base["_AP_DATE"] = filter_dates
         today_local = pd.Timestamp.now(tz="Asia/Kolkata").tz_localize(None).normalize()
 
-        # Uno Clean reporting is restricted to the current calendar year.
-        # Older records remain in the source sheet but are excluded from all
-        # dashboard filters, task normalization, summaries, and exports.
+        # Determine the reporting year exclusively from the parsed Date field.
+        # Month and Week are labels only and are never used to infer the year.
         if selected_project == "Uno Clean":
             current_year = today_local.year
-            filter_base = filter_base.loc[
-                filter_base["_AP_DATE"].notna()
-                & (filter_base["_AP_DATE"].dt.year == current_year)
-            ].copy()
+            valid_date_mask = filter_base["_AP_DATE"].notna()
+            year_mask = valid_date_mask & (filter_base["_AP_DATE"].dt.year == current_year)
+            filter_base = filter_base.loc[year_mask].copy()
             st.caption(
-                f"Uno Clean dashboard includes records dated {current_year} only. "
-                f"Records from {current_year - 1} and earlier are excluded."
+                f"Uno Clean: {int(valid_date_mask.sum()):,} records have readable dates; "
+                f"{len(filter_base):,} records are dated {current_year}. "
+                f"Year is determined from the Date column; older and undated records are excluded."
             )
 
         valid_dates = filter_base["_AP_DATE"].dropna()
