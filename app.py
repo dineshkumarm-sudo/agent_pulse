@@ -977,7 +977,7 @@ if selected_project != "Our Shopee":
             else f"{today_local.strftime('%B')} - Week {current_week_number}"
         )
         default_week = current_week_label if current_week_label in week_options else "All"
-        if report_type == "Weekly Report":
+        if selected_project != "PCCG" or report_type == "Weekly Report":
             with filter_col3:
                 selected_week = st.selectbox("Week", week_options, index=week_options.index(default_week), key="dashboard_week")
         else:
