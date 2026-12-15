@@ -212,6 +212,26 @@ def fetch_sheet_safely(url, sheet_name="Daily_Tracker"):
             worksheet = sheet.worksheet(sheet_name)
         except Exception:
             worksheet = sheet.get_worksheet(0)
+    # Uno Clean's Daily Tracker contains extra blank/duplicate-header columns.
+    # Read the raw grid and retain only named columns so gspread header validation
+    # does not block an otherwise readable tracker.
+    if worksheet.title.strip().casefold() == "daily tracker":
+        values = worksheet.get_all_values()
+        if not values:
+            return pd.DataFrame()
+        headers = [str(value).strip() for value in values[0]]
+        keep_indices = [i for i, header in enumerate(headers) if header]
+        clean_headers = []
+        seen = {}
+        for i in keep_indices:
+            header = headers[i]
+            seen[header] = seen.get(header, 0) + 1
+            clean_headers.append(header if seen[header] == 1 else f"{header}_{seen[header]}")
+        rows = []
+        for row in values[1:]:
+            padded = row + [""] * max(0, len(headers) - len(row))
+            rows.append([padded[i] for i in keep_indices])
+        return pd.DataFrame(rows, columns=clean_headers)
     return pd.DataFrame(worksheet.get_all_records())
 
 @st.cache_data(ttl=300, show_spinner=False)
@@ -844,7 +864,7 @@ df_filtered = df_raw.copy()
 
 calculation_ok = False
 calculation_note = ""
-if not df_filtered.empty and selected_project not in ("Our Shopee", "PCCG"):
+if not df_filtered.empty and selected_project not in ("Our Shopee", "PCCG", "Uno Clean"):
     df_filtered, calculation_ok, calculation_note = calculate_productivity(df_filtered)
     if not calculation_ok:
         st.warning(calculation_note)
@@ -865,7 +885,7 @@ next_month_start_now = month_start_now + pd.offsets.MonthBegin(1)
 current_month_df = df_raw.loc[(all_dates >= month_start_now) & (all_dates < next_month_start_now)]
 current_month_new_col = find_column(current_month_df, ["New Listings", "New Listing"])
 current_month_new = parse_count(current_month_df[current_month_new_col]).sum() if current_month_new_col else 0
-if selected_project != "Our Shopee":
+if selected_project not in ("Our Shopee", "Uno Clean"):
     st.caption(f"New Listings Done This Month: {current_month_new:,.0f}")
 
 # PCCG pending volume is sourced from delivery-sheet rows 12413 onward.
@@ -914,7 +934,7 @@ if not df_raw.empty and threshold is not None:
                 find_column(low_prod_rows, ["Listing Update"]), find_hours_column(low_prod_rows), "Productivity (%)"
             ] if c and c in low_prod_rows.columns]
             st.dataframe(style_productivity_table(low_prod_rows[show_cols]), use_container_width=True, hide_index=True)
-elif threshold is None and selected_project != "Our Shopee":
+elif threshold is None and selected_project not in ("Our Shopee", "Uno Clean"):
     st.info("Productivity alerts for this project will be configured when its tracker rules are provided.")
 else:
     st.info("Load tracker data to see project notifications.")
@@ -1205,6 +1225,22 @@ if selected_project != "Our Shopee":
             priority_kpi1.metric("🔴 Urgent", f"{priority_totals['Urgent']:,}")
             priority_kpi2.metric("🟣 High Priority", f"{priority_totals['High Priority']:,}")
             priority_kpi3.metric("🔵 Standard", f"{priority_totals['Standard']:,}")
+
+    elif selected_project == "Uno Clean":
+        st.markdown("### 📋 Uno Clean · Daily Tracker")
+        st.caption("Live data from the Daily Tracker worksheet. Productivity calculations will be configured separately once the project rules are confirmed.")
+        if df_filtered.empty:
+            st.info("No tracker records match the selected date filters.")
+        else:
+            st.metric("Tracker Records", f"{len(df_filtered):,}")
+            st.dataframe(df_filtered, use_container_width=True, hide_index=True)
+            st.download_button(
+                "Download Uno Clean tracker data as CSV",
+                data=df_filtered.to_csv(index=False).encode("utf-8"),
+                file_name="uno_clean_daily_tracker.csv",
+                mime="text/csv",
+                key="uno_clean_tracker_download",
+            )
 
     elif selected_project != "Our Shopee" and not df_filtered.empty:
         dashboard_df = df_filtered.copy()
