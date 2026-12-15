@@ -41,7 +41,12 @@ def normalize_column_name(value):
 
 
 def find_column(df, candidates):
-    normalized = {normalize_column_name(col): col for col in df.columns}
+    # Keep the first occurrence when headers normalize to the same name.
+    # Some trackers contain duplicate columns such as "Date" and "Date_2";
+    # the primary column appears first, while later duplicates may be blank.
+    normalized = {}
+    for col in df.columns:
+        normalized.setdefault(normalize_column_name(col), col)
     for candidate in candidates:
         key = normalize_column_name(candidate)
         if key in normalized:
