@@ -518,9 +518,26 @@ def render_our_shopee_dashboard(df):
         lambda value: (value - today).days if pd.notna(value) else pd.NA
     )
     work["due_date_display"] = work["due_date"].dt.strftime("%d %b %Y").fillna("—")
-    work["received_week"] = work["received"].dt.to_period("W-SUN").dt.start_time
-    work["delivered_week"] = work["delivery"].dt.to_period("W-SUN").dt.start_time
-    # Use plain YYYY-MM strings to avoid Period/NaT comparison issues in Streamlit Cloud.
+    # Our Shopee reporting weeks are month-based. Week 1 starts on the 1st.
+    # If the month starts Friday-Sunday, Week 1 includes the short opening
+    # weekend and the following full Monday-Sunday week.
+    def month_week_number(value):
+        if pd.isna(value):
+            return pd.NA
+        month_start = pd.Timestamp(value.year, value.month, 1)
+        weekday = month_start.weekday()  # Monday=0 ... Sunday=6
+        days_to_sunday = (6 - weekday) % 7
+        if weekday >= 4:
+            first_week_end = month_start + pd.Timedelta(days=days_to_sunday + 7)
+        else:
+            first_week_end = month_start + pd.Timedelta(days=days_to_sunday)
+        date_value = pd.Timestamp(value).normalize()
+        if date_value <= first_week_end:
+            return 1
+        return 2 + int((date_value - (first_week_end + pd.Timedelta(days=1))).days // 7)
+
+    work["received_week_number"] = work["received"].apply(month_week_number)
+    work["delivered_week_number"] = work["delivery"].apply(month_week_number)
     work["received_month"] = work["received"].dt.strftime("%Y-%m").fillna("")
     work["delivered_month"] = work["delivery"].dt.strftime("%Y-%m").fillna("")
 
@@ -552,7 +569,7 @@ def render_our_shopee_dashboard(df):
     else:
         st.success("No overdue files based on the current tracker data.")
     st.markdown("#### 📊 Inputs & Deliveries")
-    st.caption("Filter by year, month, and week. Weeks run Monday through Sunday. Inputs are counted by Input Received Date; deliveries by Delivery Date.")
+    st.caption("Filter by year, month, and week. Week 1 starts on the 1st; when a month starts Friday-Sunday, Week 1 closes on the Sunday of the following week. Subsequent weeks run Monday-Sunday.")
 
     year_values = sorted(
         set(work["received"].dropna().dt.year.astype(int).tolist())
@@ -563,18 +580,8 @@ def render_our_shopee_dashboard(df):
     selected_year = f1.selectbox("Year", ["All"] + year_values, index=0, key="os_summary_year")
     month_options = ["All"] + [f"{m:02d} - {pd.Timestamp(2000, m, 1):%B}" for m in range(1, 13)]
     selected_month = f2.selectbox("Month", month_options, index=0, key="os_summary_month")
-    available_week_starts = sorted(
-        set(work["received_week"].dropna().tolist())
-        | set(work["delivered_week"].dropna().tolist()),
-        reverse=True,
-    )
-    week_options = ["All"] + [
-        f"{week:%d %b %Y} – {(week + pd.Timedelta(days=6)):%d %b %Y}"
-        for week in available_week_starts
-    ]
-    selected_week = f3.selectbox("Week (Mon–Sun)", week_options, index=0, key="os_summary_week")
-
     period_type = st.radio("Summary view", ["Monthly", "Weekly"], horizontal=True, key="os_summary_period_type")
+
     selected_work = work.copy()
     if selected_year != "All":
         selected_work = selected_work[
@@ -587,62 +594,112 @@ def render_our_shopee_dashboard(df):
             selected_work["received"].dt.month.eq(month_number)
             | selected_work["delivery"].dt.month.eq(month_number)
         ]
-    if selected_week != "All":
-        selected_week_start = available_week_starts[week_options.index(selected_week) - 1]
-        selected_work = selected_work[
-            selected_work["received_week"].eq(selected_week_start)
-            | selected_work["delivered_week"].eq(selected_week_start)
-        ]
 
-    if period_type == "Monthly":
+    if period_type == "Weekly":
+        # Keep the week selector scoped to the selected year/month.
+        week_values = set()
+        for date_col, number_col in [
+            ("received", "received_week_number"),
+            ("delivery", "delivered_week_number"),
+        ]:
+            valid_rows = selected_work[selected_work[date_col].notna()]
+            for _, row in valid_rows.iterrows():
+                month_label = row[date_col].strftime("%B")
+                week_label = f"Week {int(row[number_col])}"
+                label = week_label if selected_month != "All" else f"{month_label} - {week_label}"
+                week_values.add((row[date_col].year, row[date_col].month, int(row[number_col]), label))
+        week_options = ["All"] + [item[3] for item in sorted(week_values, key=lambda x: (x[0], x[1], x[2]))]
+        selected_week = f3.selectbox("Week", week_options, index=0, key="os_summary_week")
+        if selected_week != "All":
+            selected_keys = {
+                (year, month, week)
+                for year, month, week, label in week_values if label == selected_week
+            }
+            received_mask = selected_work.apply(
+                lambda row: pd.notna(row["received"]) and
+                (row["received"].year, row["received"].month, int(row["received_week_number"])) in selected_keys,
+                axis=1,
+            )
+            delivered_mask = selected_work.apply(
+                lambda row: pd.notna(row["delivery"]) and
+                (row["delivery"].year, row["delivery"].month, int(row["delivered_week_number"])) in selected_keys,
+                axis=1,
+            )
+            selected_work = selected_work[received_mask | delivered_mask]
+
+        summary_rows = []
+        group_keys = set()
+        for date_col, number_col in [
+            ("received", "received_week_number"),
+            ("delivery", "delivered_week_number"),
+        ]:
+            for _, row in selected_work[selected_work[date_col].notna()].iterrows():
+                group_keys.add((row[date_col].year, row[date_col].month, int(row[number_col])))
+        for year, month, week_number in sorted(group_keys):
+            inputs = selected_work[
+                selected_work["received"].notna()
+                & selected_work["received"].apply(lambda d: d.year == year and d.month == month)
+                & selected_work["received_week_number"].eq(week_number)
+            ]
+            outputs = selected_work[
+                selected_work["delivery"].notna()
+                & selected_work["delivery"].apply(lambda d: d.year == year and d.month == month)
+                & selected_work["delivered_week_number"].eq(week_number)
+            ]
+            month_name = pd.Timestamp(year, month, 1).strftime("%B")
+            row_label = f"Week {week_number}" if selected_month != "All" else f"{month_name} - Week {week_number}"
+            summary_rows.append({
+                "Week": row_label,
+                "Input Files": int((inputs["file"] != "").sum()),
+                "Input SKU Count": int(inputs["input_skus"].sum()),
+                "Delivered Files": int((outputs["delivered_skus"] > 0).sum()),
+                "Delivered SKU Count": int(outputs["delivered_skus"].sum()),
+                "_sort": (year, month, week_number),
+            })
+        first_column = "Week"
+    else:
+        # Monthly view does not display or apply a week selector.
+        if "os_summary_week" in st.session_state:
+            st.session_state["os_summary_week"] = "All"
+        summary_rows = []
         period_keys = sorted(
             set(selected_work["received_month"].loc[selected_work["received_month"] != ""])
             | set(selected_work["delivered_month"].loc[selected_work["delivered_month"] != ""])
         )
-        summary_rows = []
         for period in period_keys:
             inputs = selected_work[selected_work["received_month"] == period]
             outputs = selected_work[selected_work["delivered_month"] == period]
             summary_rows.append({
-                "Period": pd.to_datetime(period + "-01").strftime("%B %Y"),
+                "Month": pd.to_datetime(period + "-01").strftime("%B %Y"),
                 "Input Files": int((inputs["file"] != "").sum()),
                 "Input SKU Count": int(inputs["input_skus"].sum()),
                 "Delivered Files": int((outputs["delivered_skus"] > 0).sum()),
                 "Delivered SKU Count": int(outputs["delivered_skus"].sum()),
                 "_sort": period,
             })
-    else:
-        period_keys = sorted(
-            set(selected_work["received_week"].dropna().tolist())
-            | set(selected_work["delivered_week"].dropna().tolist())
-        )
-        summary_rows = []
-        for period in period_keys:
-            inputs = selected_work[selected_work["received_week"] == period]
-            outputs = selected_work[selected_work["delivered_week"] == period]
-            summary_rows.append({
-                "Period": f"{period:%d %b %Y} – {(period + pd.Timedelta(days=6)):%d %b %Y}",
-                "Input Files": int((inputs["file"] != "").sum()),
-                "Input SKU Count": int(inputs["input_skus"].sum()),
-                "Delivered Files": int((outputs["delivered_skus"] > 0).sum()),
-                "Delivered SKU Count": int(outputs["delivered_skus"].sum()),
-                "_sort": period,
-            })
+        first_column = "Month"
+
     if summary_rows:
         summary = pd.DataFrame(summary_rows).sort_values("_sort").drop(columns="_sort")
-        total_row = pd.DataFrame([{
-            "Period": "TOTAL",
+        total_row = {first_column: "TOTAL"}
+        total_row.update({
             "Input Files": int(summary["Input Files"].sum()),
             "Input SKU Count": int(summary["Input SKU Count"].sum()),
             "Delivered Files": int(summary["Delivered Files"].sum()),
             "Delivered SKU Count": int(summary["Delivered SKU Count"].sum()),
-        }])
-        st.dataframe(pd.concat([summary, total_row], ignore_index=True), use_container_width=True, hide_index=True)
+        })
+        st.dataframe(pd.concat([summary, pd.DataFrame([total_row])], ignore_index=True), use_container_width=True, hide_index=True)
     else:
         st.info("No input or delivery records match the selected filters.")
 
     st.markdown("#### ✨ Monthly Highlights")
-    highlight_candidates = selected_work[selected_work["delivery"].notna() & (selected_work["delivered_skus"] > 0)].copy()
+    current_month = today.strftime("%Y-%m")
+    current_month_work = work[
+        (work["delivered_month"] == current_month)
+        & work["delivery"].notna()
+        & (work["delivered_skus"] > 0)
+    ].copy()
+    highlight_candidates = current_month_work
     if not highlight_candidates.empty:
         top_delivery = highlight_candidates.sort_values(
             ["delivered_skus", "delivery"], ascending=[False, True]
