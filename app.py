@@ -469,6 +469,164 @@ def build_daily_alerts(df, threshold=90):
     return alerts
 
 
+
+def normalize_uno_clean_tasks(df):
+    """Expand compound Uno Clean task/count cells into one record per task."""
+    if df is None or df.empty:
+        return pd.DataFrame(), pd.DataFrame()
+
+    task_col = find_column(df, ["Task"])
+    count_col = find_column(df, ["SKUs/Count", "SKUs Count", "Count"])
+    if task_col is None or count_col is None:
+        return pd.DataFrame(), pd.DataFrame([{
+            "Issue": "Required Task or SKUs/Count column is missing",
+            "Source Rows": len(df),
+            "Task Values": "",
+            "Count Values": "",
+        }])
+
+    normalized_rows = []
+    review_rows = []
+
+    for source_index, source_row in df.iterrows():
+        raw_tasks = "" if pd.isna(source_row[task_col]) else str(source_row[task_col]).strip()
+        raw_counts = "" if pd.isna(source_row[count_col]) else str(source_row[count_col]).strip()
+
+        if not raw_tasks and not raw_counts:
+            continue
+
+        tasks = [part.strip() for part in raw_tasks.split("+") if part.strip()]
+        count_parts = [part.strip() for part in raw_counts.split("+") if part.strip()]
+
+        parsed_counts = []
+        invalid_count = False
+        for part in count_parts:
+            numeric = pd.to_numeric(part.replace(",", ""), errors="coerce")
+            if pd.isna(numeric):
+                invalid_count = True
+                break
+            parsed_counts.append(float(numeric))
+
+        if not tasks or invalid_count or len(tasks) != len(parsed_counts):
+            review_rows.append({
+                "Source Row": source_index + 2,
+                "Issue": (
+                    "Task/count component mismatch"
+                    if not invalid_count
+                    else "A count component is not numeric"
+                ),
+                "Task Values": raw_tasks,
+                "Count Values": raw_counts,
+                "Task Components": len(tasks),
+                "Count Components": len(count_parts),
+            })
+            continue
+
+        for task_name, completed_count in zip(tasks, parsed_counts):
+            record = source_row.to_dict()
+            record["Individual Task"] = task_name
+            record["Completed Count"] = completed_count
+            record["Source Row"] = source_index + 2
+            normalized_rows.append(record)
+
+    return pd.DataFrame(normalized_rows), pd.DataFrame(review_rows)
+
+
+def render_uno_clean_dashboard(df):
+    """Show normalized task-level production without multiplying source hours."""
+    st.markdown("### 📋 Uno Clean · Task-Level Production")
+    st.caption(
+        "Compound Task and SKUs/Count entries are split positionally into individual task records. "
+        "Production hours remain at the original source-entry level."
+    )
+
+    if df.empty:
+        st.info("No tracker records match the selected date filters.")
+        return
+
+    normalized, review = normalize_uno_clean_tasks(df)
+
+    if normalized.empty and review.empty:
+        st.info("No task/count entries were available to normalize in this period.")
+        return
+
+    if not normalized.empty:
+        task_summary = (
+            normalized.groupby("Individual Task", as_index=False)["Completed Count"]
+            .sum()
+            .sort_values("Completed Count", ascending=False)
+        )
+        total_completions = float(normalized["Completed Count"].sum())
+        kpi1, kpi2 = st.columns(2)
+        kpi1.metric("Task Completions", f"{total_completions:,.0f}")
+        kpi2.metric("Normalized Task Records", f"{len(normalized):,}")
+
+        st.markdown("#### Task Breakdown")
+        st.dataframe(task_summary, use_container_width=True, hide_index=True)
+
+        brand_col = find_column(normalized, ["Brand"])
+        if brand_col is not None:
+            brand_summary = (
+                normalized.groupby([brand_col, "Individual Task"], as_index=False)["Completed Count"]
+                .sum()
+                .sort_values([brand_col, "Completed Count"], ascending=[True, False])
+            )
+            st.markdown("#### Brand-wise Task Breakdown")
+            st.dataframe(brand_summary, use_container_width=True, hide_index=True)
+
+        preferred_columns = [
+            find_column(normalized, ["Date"]),
+            find_column(normalized, ["Agent"]),
+            brand_col,
+            "Individual Task",
+            "Completed Count",
+            find_column(normalized, ["Prod. HRS", "Production Hours"]),
+            find_column(normalized, ["Remarks"]),
+            "Source Row",
+        ]
+        detail_columns = list(dict.fromkeys(col for col in preferred_columns if col))
+        detail_df = normalized[detail_columns].copy()
+        st.markdown("#### Individual Task Records")
+        st.dataframe(detail_df, use_container_width=True, hide_index=True)
+
+        st.download_button(
+            "Download normalized Uno Clean task data as CSV",
+            data=normalized.to_csv(index=False).encode("utf-8"),
+            file_name="uno_clean_normalized_tasks.csv",
+            mime="text/csv",
+            key="uno_clean_normalized_download",
+        )
+
+        st.caption(
+            "Task Completions are the sum of the task-level counts. They are not necessarily unique SKUs, "
+            "because the same product may be processed through more than one task."
+        )
+
+    if not review.empty:
+        st.warning(
+            f"{len(review):,} source row(s) could not be split safely because task and count components "
+            "did not match or a count was not numeric. These rows have been excluded from task totals."
+        )
+        st.markdown("#### Rows Requiring Review")
+        st.dataframe(review, use_container_width=True, hide_index=True)
+        st.download_button(
+            "Download rows requiring review as CSV",
+            data=review.to_csv(index=False).encode("utf-8"),
+            file_name="uno_clean_rows_requiring_review.csv",
+            mime="text/csv",
+            key="uno_clean_review_download",
+        )
+
+    with st.expander("View original source tracker rows"):
+        st.dataframe(df, use_container_width=True, hide_index=True)
+        st.download_button(
+            "Download original Uno Clean tracker data as CSV",
+            data=df.to_csv(index=False).encode("utf-8"),
+            file_name="uno_clean_daily_tracker.csv",
+            mime="text/csv",
+            key="uno_clean_source_download",
+        )
+
 def render_our_shopee_dashboard(df):
     """Render file-based production tracking, ageing alerts, and period summaries."""
     st.markdown("### Our Shopee · File Delivery Dashboard")
@@ -1227,20 +1385,7 @@ if selected_project != "Our Shopee":
             priority_kpi3.metric("🔵 Standard", f"{priority_totals['Standard']:,}")
 
     elif selected_project == "Uno Clean":
-        st.markdown("### 📋 Uno Clean · Daily Tracker")
-        st.caption("Live data from the Daily Tracker worksheet. Productivity calculations will be configured separately once the project rules are confirmed.")
-        if df_filtered.empty:
-            st.info("No tracker records match the selected date filters.")
-        else:
-            st.metric("Tracker Records", f"{len(df_filtered):,}")
-            st.dataframe(df_filtered, use_container_width=True, hide_index=True)
-            st.download_button(
-                "Download Uno Clean tracker data as CSV",
-                data=df_filtered.to_csv(index=False).encode("utf-8"),
-                file_name="uno_clean_daily_tracker.csv",
-                mime="text/csv",
-                key="uno_clean_tracker_download",
-            )
+        render_uno_clean_dashboard(df_filtered)
 
     elif selected_project != "Our Shopee" and not df_filtered.empty:
         dashboard_df = df_filtered.copy()
