@@ -17,6 +17,11 @@ PROJECT_SHEETS = {
         "1db4qSLuCNdzknqwIUZPOczZ_hMIiPPWJQ2Kz1mu2xbc/"
         "edit?gid=0#gid=0"
     ),
+    "Uno Clean": (
+        "https://docs.google.com/spreadsheets/d/"
+        "1cKLqEnLjkwn-WcqFefCrvjyowt7EQ9oqow6ASzH_OIM/"
+        "edit?gid=1074474490#gid=1074474490"
+    ),
 }
 
 # PCCG delivery records are maintained separately from the productivity tracker.
