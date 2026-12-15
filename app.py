@@ -949,11 +949,15 @@ if selected_project != "Our Shopee":
             week_source = filter_base[filter_base["_AP_DATE"].dt.year == int(selected_year)].copy()
             if selected_month != "All":
                 week_source = week_source[week_source["_AP_DATE"].dt.month == selected_month_number]
-            pccg_week_values = week_source[pccg_week_col].dropna().astype(str).str.strip().unique().tolist()
-            def pccg_week_sort(value):
-                match = re.search(r"(\\d+)", value)
-                return (int(match.group(1)), value.lower()) if match else (10**6, value.lower())
-            pccg_week_values = sorted(pccg_week_values, key=pccg_week_sort)
+            raw_pccg_week_values = week_source[pccg_week_col].dropna().astype(str).str.strip().unique().tolist()
+            def normalize_pccg_week(value):
+                # Display PCCG source values consistently, e.g. "Week1" as "Week 1".
+                return re.sub(r"(?i)^\\s*week\\s*(\\d+)\\s*$", r"Week \\1", str(value).strip())
+            pccg_week_values = sorted(
+                {normalize_pccg_week(value) for value in raw_pccg_week_values},
+                key=lambda value: (int(re.search(r"(\\d+)", value).group(1)), value.lower())
+                if re.search(r"(\\d+)", value) else (10**6, value.lower())
+            )
             week_options = ["All"] + pccg_week_values
             week_lookup = {}
         else:
@@ -973,8 +977,11 @@ if selected_project != "Our Shopee":
             else f"{today_local.strftime('%B')} - Week {current_week_number}"
         )
         default_week = current_week_label if current_week_label in week_options else "All"
-        with filter_col3:
-            selected_week = st.selectbox("Week", week_options, index=week_options.index(default_week), key="dashboard_week")
+        if selected_project != "PCCG" or report_type == "Weekly Report":
+            with filter_col3:
+                selected_week = st.selectbox("Week", week_options, index=week_options.index(default_week), key="dashboard_week")
+        else:
+            selected_week = "All"
 
         date_mask = filter_base["_AP_DATE"].dt.year == int(selected_year)
         if selected_month != "All":
@@ -982,7 +989,7 @@ if selected_project != "Our Shopee":
         if report_type == "Weekly Report" and selected_week != "All":
             if selected_project == "PCCG" and pccg_week_col:
                 date_mask &= (
-                    filter_base[pccg_week_col].astype(str).str.strip().str.casefold()
+                    filter_base[pccg_week_col].astype(str).map(normalize_pccg_week).str.casefold()
                     == selected_week.strip().casefold()
                 )
             else:
@@ -1168,6 +1175,11 @@ if selected_project != "Our Shopee":
             if show_productivity:
                 display_columns.append("Productivity (%)")
             table_df = dashboard_df[display_columns].copy()
+            # Superbreakers only: blank/invalid source dates should display as blank,
+            # not as pandas NaT. Do not alter date handling for other projects.
+            if selected_project == "Superbreakers" and date_display_col:
+                parsed_display_dates = parse_date_series(table_df[date_display_col])
+                table_df[date_display_col] = parsed_display_dates.dt.strftime("%d-%b-%Y").fillna("")
             total_row = {col: "" for col in display_columns}
             if date_display_col:
                 total_row[date_display_col] = "TOTAL"
