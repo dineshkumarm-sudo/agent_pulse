@@ -1125,8 +1125,23 @@ if selected_project != "Our Shopee":
         filter_dates = parse_date_series(df_raw[date_col])
         filter_base = df_raw.copy()
         filter_base["_AP_DATE"] = filter_dates
-        valid_dates = filter_base["_AP_DATE"].dropna()
         today_local = pd.Timestamp.now(tz="Asia/Kolkata").tz_localize(None).normalize()
+
+        # Uno Clean reporting is restricted to the current calendar year.
+        # Older records remain in the source sheet but are excluded from all
+        # dashboard filters, task normalization, summaries, and exports.
+        if selected_project == "Uno Clean":
+            current_year = today_local.year
+            filter_base = filter_base.loc[
+                filter_base["_AP_DATE"].notna()
+                & (filter_base["_AP_DATE"].dt.year == current_year)
+            ].copy()
+            st.caption(
+                f"Uno Clean dashboard includes records dated {current_year} only. "
+                f"Records from {current_year - 1} and earlier are excluded."
+            )
+
+        valid_dates = filter_base["_AP_DATE"].dropna()
         current_monday = today_local - pd.Timedelta(days=today_local.weekday())
         current_sunday_exclusive = current_monday + pd.Timedelta(days=7)
 
@@ -1236,8 +1251,12 @@ if selected_project != "Our Shopee":
         df_filtered = filter_base.loc[date_mask].drop(columns=["_AP_DATE"]).copy()
         st.caption("The report type and date filters control both the productivity table and listing chart. Monthly reports use the selected year/month; weekly reports also apply the selected week.")
     elif not df_raw.empty:
-        st.warning("A Date column was not found, so Year / Month / Week filters cannot be applied.")
-        df_filtered = df_raw.copy()
+        if selected_project == "Uno Clean":
+            st.warning("Uno Clean records cannot be included because a valid Date column is required to enforce the current-year-only rule.")
+            df_filtered = pd.DataFrame()
+        else:
+            st.warning("A Date column was not found, so Year / Month / Week filters cannot be applied.")
+            df_filtered = df_raw.copy()
     else:
         df_filtered = pd.DataFrame()
 
