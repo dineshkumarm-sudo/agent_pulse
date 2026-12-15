@@ -700,6 +700,48 @@ def render_our_shopee_dashboard(df):
         & (work["delivered_skus"] > 0)
     ].copy()
     highlight_candidates = current_month_work
+    if not highlight_candidates.empty:
+        top_delivery = highlight_candidates.sort_values(
+            ["delivered_skus", "delivery"], ascending=[False, True]
+        ).iloc[0]
+        h1, h2 = st.columns(2)
+        with h1:
+            with st.container(border=True):
+                st.caption("🏆 Highest delivery")
+                st.markdown(f"**{top_delivery['file'] or 'Unnamed file'}**")
+                st.metric("Delivered SKUs", f"{int(top_delivery['delivered_skus']):,}")
+                st.caption(pd.Timestamp(top_delivery["delivery"]).strftime("%d %b %Y"))
+        highlight_candidates["delivery_days"] = (
+            highlight_candidates["delivery"].dt.normalize()
+            - highlight_candidates["start"].dt.normalize()
+        ).dt.days
+        quickest_candidates = highlight_candidates[
+            highlight_candidates["start"].notna()
+            & highlight_candidates["delivery"].notna()
+            & (highlight_candidates["delivery_days"] >= 0)
+        ].copy()
+        if not quickest_candidates.empty:
+            quickest = quickest_candidates.sort_values(
+                ["delivery_days", "delivery", "delivered_skus"],
+                ascending=[True, True, False],
+            ).iloc[0]
+            with h2:
+                with st.container(border=True):
+                    st.caption("⚡ Quickest delivery")
+                    st.markdown(f"**{quickest['file'] or 'Unnamed file'}**")
+                    duration = int(quickest["delivery_days"])
+                    st.metric("Turnaround", "Same day" if duration == 0 else f"{duration} day(s)")
+                    st.caption(
+                        f"Started {quickest['start']:%d %b %Y} · Delivered {quickest['delivery']:%d %b %Y}"
+                    )
+        else:
+            with h2:
+                with st.container(border=True):
+                    st.caption("⚡ Quickest delivery")
+                    st.info("No valid production start and delivery date pairs are available yet.")
+    else:
+        st.info("Monthly highlights will appear once files have delivery dates and delivered SKU counts.")
+
     # Keep open files as compact individual file cards at the bottom of the page.
     st.markdown("#### 📂 View All Open Files")
     if not open_work.empty:
