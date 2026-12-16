@@ -4,6 +4,7 @@ import re
 import datetime
 import plotly.express as px
 import plotly.graph_objects as go
+from pathlib import Path
 
 from src.gsheets_client import get_gsheet_client, analyze_project_productivity
 from src.agent_logic import ask_agent_pulse, collate_coo_report
@@ -1020,8 +1021,15 @@ with st.sidebar.expander("🗂️  Project Directory", expanded=True):
         logo_path = PROJECT_LOGOS.get(project_name)
 
         if logo_path:
+            # Resolve project icons relative to app.py, not the process working
+            # directory. Streamlit Cloud can launch the app from a different
+            # working directory, which otherwise makes valid assets appear missing.
+            absolute_logo_path = Path(__file__).resolve().parent / logo_path
             try:
-                icon_col.image(logo_path, width=44)
+                if absolute_logo_path.is_file():
+                    icon_col.image(str(absolute_logo_path), width=44)
+                else:
+                    icon_col.markdown("🟢" if project_name in PROJECT_SHEETS else "⚪")
             except Exception:
                 icon_col.markdown("🟢" if project_name in PROJECT_SHEETS else "⚪")
         else:
