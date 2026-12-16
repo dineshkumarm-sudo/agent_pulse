@@ -1003,6 +1003,7 @@ PROJECT_LOGOS = {
     "Superbreakers": "assets/project_icons/superbreakers.webp",
     "Our Shopee": "assets/project_icons/our_shopee.webp",
     "PCCG": "assets/project_icons/pccg.webp",
+    "Uno Clean": "assets/project_icons/uno_clean.webp",
 }
 
 # Initialize the active project before rendering sidebar buttons so the default
